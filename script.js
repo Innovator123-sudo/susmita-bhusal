@@ -27,11 +27,8 @@
     unauthorized: "Waiting for permission…",
     connected: "ADB connected",
     error: "Retry connection",
+    web: "Connect to TV (ADB)",
   };
-
-  // GitHub Pages is static: the Python/ADB helper cannot run there, so the
-  // page falls back to playing the video in the browser.
-  const STATIC_HOST = /\.github\.io$/i.test(window.location.hostname);
 
   let adbState = { phase: "idle", message: "Not connected" };
   let pollTimer = 0;
@@ -41,8 +38,89 @@
   let autoPlayPending = true;
   let autoConnectStarted = false;
   let tvHideTimer = 0;
+  let apiBase = "";
+  let helperFound = false;
+  let webMode = false;
+
+  function isStaticHost() {
+    const host = window.location.hostname;
+    return window.location.protocol === "file:" || host.endsWith(".github.io");
+  }
+
+  async function fetchWithTimeout(url, options = {}, timeoutMs = 2000) {
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      return await fetch(url, { ...options, signal: controller.signal });
+    } finally {
+      window.clearTimeout(timer);
+    }
+  }
+
+  async function tryStatusAt(base) {
+    const response = await fetchWithTimeout(`${base}/api/status`, { cache: "no-store" }, 1800);
+    if (!response.ok) {
+      throw new Error("status request failed");
+    }
+    const contentType = response.headers.get("content-type") || "";
+    if (!contentType.includes("application/json")) {
+      throw new Error("non-json response");
+    }
+    const state = await response.json();
+    if (!state || typeof state.phase !== "string") {
+      throw new Error("invalid status payload");
+    }
+    return state;
+  }
+
+  async function detectHelper(includeLocalhost = false) {
+    const candidates = [""];
+    if (includeLocalhost && window.location.origin !== "http://127.0.0.1:8000") {
+      candidates.push("http://127.0.0.1:8000");
+    }
+
+    for (const base of candidates) {
+      if (base === "" && isStaticHost()) {
+        continue;
+      }
+      try {
+        const state = await tryStatusAt(base);
+        apiBase = base;
+        helperFound = true;
+        webMode = false;
+        previewLink.hidden = false;
+        return state;
+      } catch {
+        // Try next candidate
+      }
+    }
+    return null;
+  }
+
+  function enterWebMode(customMessage) {
+    window.clearTimeout(pollTimer);
+    webMode = true;
+    autoPlayPending = false;
+    adbState = {
+      phase: "web",
+      message: customMessage || "Ready — click the red button to play.",
+    };
+    statusDot.className = "status-dot is-web";
+    adbButton.disabled = false;
+    adbButton.classList.remove("is-busy");
+    adbButtonLabel.textContent = PHASE_LABELS.web;
+    adbStatus.textContent = adbState.message;
+    adbStatus.dataset.phase = "web";
+    previewLink.hidden = true;
+
+    playButton.classList.remove("is-locked");
+    playButton.setAttribute("aria-disabled", "false");
+    playButton.title = "Click to play video";
+  }
 
   function renderStatus(state) {
+    webMode = false;
+    previewLink.hidden = false;
     adbState = state;
     const phase = state.phase || "idle";
     const connected = phase === "connected";
@@ -63,7 +141,7 @@
   }
 
   function maybeAutoPlay() {
-    if (!autoPlayPending || casting || playerOpen) {
+    if (!autoPlayPending || casting || playerOpen || webMode) {
       return;
     }
     if (adbState.phase !== "connected" || tvScreen.classList.contains("is-open")) {
@@ -72,7 +150,7 @@
 
     autoPlayPending = false;
     window.setTimeout(() => {
-      if (adbState.phase === "connected" && !casting && !playerOpen) {
+      if (adbState.phase === "connected" && !casting && !playerOpen && !webMode) {
         playOnTv(true);
       }
     }, 600);
@@ -85,18 +163,19 @@
 
   async function fetchStatus() {
     try {
-      const response = await fetch("/api/status", { cache: "no-store" });
-      if (!response.ok) {
-        throw new Error("status request failed");
-      }
-      const state = await response.json();
+      const state = await tryStatusAt(apiBase);
+      helperFound = true;
       renderStatus(state);
       const fast = state.phase === "connecting" || state.phase === "unauthorized";
       schedulePoll(fast ? 1200 : 6000);
     } catch {
+      if (!helperFound) {
+        enterWebMode();
+        return;
+      }
       renderStatus({
         phase: "error",
-        message: "Helper not running. Double-click start.bat, then reload this page.",
+        message: "Helper not running. Start Click Me ADB Caster from the Start menu, then reload.",
       });
       schedulePoll(6000);
     }
@@ -109,12 +188,30 @@
 
     adbButton.disabled = true;
     adbButtonLabel.textContent = "Connecting…";
-    adbStatus.textContent = "Contacting the TV…";
+    adbStatus.textContent = helperFound ? "Contacting the TV…" : "Looking for local ADB helper…";
     adbStatus.dataset.phase = "connecting";
     statusDot.className = "status-dot is-connecting";
 
+    if (!helperFound) {
+      const detected = await detectHelper(true);
+      if (!detected) {
+        enterWebMode(
+          "Local ADB helper not detected. Start Click Me ADB Caster on this PC to cast, or click the red button to play here."
+        );
+        return;
+      }
+      autoPlayPending = false;
+      renderStatus(detected);
+      if (detected.phase === "connected") {
+        schedulePoll(6000);
+        return;
+      }
+    }
+
+    adbStatus.textContent = "Contacting the TV…";
+
     try {
-      const response = await fetch("/api/connect", { method: "POST" });
+      const response = await fetch(`${apiBase}/api/connect`, { method: "POST" });
       if (!response.ok) {
         throw new Error("connect request failed");
       }
@@ -123,7 +220,7 @@
     } catch {
       renderStatus({
         phase: "error",
-        message: "Could not reach the local helper. Double-click start.bat, then reload.",
+        message: "Could not reach the local helper. Start Click Me ADB Caster, then reload.",
       });
     }
 
@@ -167,7 +264,7 @@
       return;
     }
 
-    if (STATIC_HOST) {
+    if (webMode) {
       openLocalPlayer();
       return;
     }
@@ -189,7 +286,7 @@
     });
 
     try {
-      const response = await fetch("/api/play", { method: "POST" });
+      const response = await fetch(`${apiBase}/api/play`, { method: "POST" });
       const result = await response.json();
       if (result.ok) {
         showTvScreen({
@@ -214,7 +311,7 @@
     } catch {
       showTvScreen({
         title: "Couldn't play on TV",
-        message: "The local helper did not respond. Make sure start.bat is still running.",
+        message: "The local helper did not respond. Make sure Click Me ADB Caster is running on this PC.",
         isError: true,
       });
     }
@@ -242,7 +339,7 @@
   function showVideoError() {
     clearLoadingTimer();
     setVideoStatus(
-      "Could not load video.mp4. Make sure the file is next to index.html and that the helper is running. Press Esc to go back."
+      "Could not load video.mp4. Make sure the file is next to index.html and reload the page. Press Esc to go back."
     );
   }
 
@@ -304,12 +401,12 @@
 
     window.setTimeout(() => {
       if (!playerOpen) {
-        previewLink.focus({ preventScroll: true });
+        (webMode ? playButton : previewLink).focus({ preventScroll: true });
       }
     }, 320);
   }
 
-  playButton.addEventListener("click", playOnTv);
+  playButton.addEventListener("click", () => playOnTv(false));
   adbButton.addEventListener("click", connectAdb);
   previewLink.addEventListener("click", openLocalPlayer);
   tvBack.addEventListener("click", hideTvScreen);
@@ -349,22 +446,25 @@
   });
 
   async function bootstrap() {
-    if (STATIC_HOST) {
-      renderStatus({
-        phase: "idle",
-        message:
-          "GitHub Pages preview — ADB casting needs start.bat running on your PC. The red button plays the video here.",
-      });
-      adbButton.disabled = true;
-      adbButtonLabel.textContent = "ADB needs local helper";
-      playButton.classList.remove("is-locked");
-      playButton.setAttribute("aria-disabled", "false");
-      playButton.title = "Play video here";
+    if (isStaticHost()) {
+      // The hosted page can still drive the helper installed on this PC.
+      // Probe it first; if it is not there, fall back to browser playback.
+      adbStatus.textContent = "Looking for the local helper…";
+      adbStatus.dataset.phase = "connecting";
+      const detected = await detectHelper(true);
+      if (detected) {
+        renderStatus(detected);
+        if (detected.phase !== "connected" && !autoConnectStarted) {
+          autoConnectStarted = true;
+          connectAdb();
+        }
+        return;
+      }
+      enterWebMode("Ready — click the red button to play here.");
       return;
     }
-
     await fetchStatus();
-    if (adbState.phase !== "connected" && !autoConnectStarted) {
+    if (!webMode && adbState.phase !== "connected" && !autoConnectStarted) {
       autoConnectStarted = true;
       connectAdb();
     }

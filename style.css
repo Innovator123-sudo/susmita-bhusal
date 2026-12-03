@@ -239,6 +239,11 @@ body {
   box-shadow: 0 0 0 3px rgba(22, 163, 74, 0.16);
 }
 
+.status-dot.is-web {
+  background: #2563eb;
+  box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.16);
+}
+
 .status-dot.is-error {
   background: #dc2626;
   box-shadow: 0 0 0 3px rgba(220, 38, 38, 0.16);
@@ -256,6 +261,10 @@ body {
 
 .adb-status[data-phase="connected"] {
   color: #15803d;
+}
+
+.adb-status[data-phase="web"] {
+  color: #4b5563;
 }
 
 .adb-status[data-phase="unauthorized"] {
