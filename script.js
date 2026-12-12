@@ -21,6 +21,11 @@
   const tvBack = document.getElementById("tv-back");
   const tvPreview = document.getElementById("tv-preview");
 
+  // The helper runs on this PC. Hosted copies of this page (Vercel, GitHub
+  // Pages, file://) probe this address automatically, so there is no bridge
+  // URL for the user to type in.
+  const BRIDGE_URL = "http://127.0.0.1:8000";
+
   const PHASE_LABELS = {
     idle: "Connect to ADB",
     connecting: "Connecting…",
@@ -44,7 +49,15 @@
 
   function isStaticHost() {
     const host = window.location.hostname;
-    return window.location.protocol === "file:" || host.endsWith(".github.io");
+    return (
+      window.location.protocol === "file:" ||
+      host.endsWith(".github.io") ||
+      host.endsWith(".vercel.app") ||
+      host.endsWith(".netlify.app") ||
+      host.endsWith(".pages.dev") ||
+      host.endsWith(".web.app") ||
+      host.endsWith(".firebaseapp.com")
+    );
   }
 
   async function fetchWithTimeout(url, options = {}, timeoutMs = 2000) {
@@ -73,16 +86,16 @@
     return state;
   }
 
-  async function detectHelper(includeLocalhost = false) {
-    const candidates = [""];
-    if (includeLocalhost && window.location.origin !== "http://127.0.0.1:8000") {
-      candidates.push("http://127.0.0.1:8000");
+  async function detectHelper(includeBridge = false) {
+    const candidates = [];
+    if (!isStaticHost()) {
+      candidates.push("");
+    }
+    if (includeBridge && window.location.origin !== BRIDGE_URL) {
+      candidates.push(BRIDGE_URL);
     }
 
     for (const base of candidates) {
-      if (base === "" && isStaticHost()) {
-        continue;
-      }
       try {
         const state = await tryStatusAt(base);
         apiBase = base;

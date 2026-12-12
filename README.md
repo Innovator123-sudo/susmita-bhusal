@@ -10,11 +10,16 @@ resolution.
 
 ## Live site
 
-- **Hosted page:** https://innovator123-sudo.github.io/click-me-adb-caster/
-- If the helper is installed on the PC, the hosted page finds it at
-  `http://127.0.0.1:8000` and casts to the TV just like the local page.
-- Without the helper it shows a preview and the red button plays the video in
-  the browser.
+- **Primary page:** https://click-me-adb-caster.vercel.app
+- **GitHub Pages mirror:** https://innovator123-sudo.github.io/click-me-adb-caster/
+- **Second mirror:** https://innovator123-sudo.github.io/susmita-bhusal/
+- The page automatically finds the local helper at `http://127.0.0.1:8000`,
+  so there is no bridge URL to fill in or configure.
+- Vercel hosts only the frontend. The ADB helper still runs on this PC,
+  because a hosted website cannot reach the TV on your home network.
+- If the helper is installed on the PC, the hosted page connects and casts to
+  the TV just like the local page. Without the helper it shows a preview and
+  the red button plays the video in the browser.
 
 ## No start.bat needed (recommended setup)
 
@@ -123,7 +128,8 @@ listens; allow it on private networks.
 - Run `install-autostart.ps1` once, or start `start.bat` manually.
 - Check `%LOCALAPPDATA%\ClickMeAdb\server.log` for the exact ADB output.
 - If port 8000 is busy, the helper picks the next free port and opens the
-  correct URL. The hosted page only probes port 8000.
+  correct URL. The hosted page only probes port 8000, so keep the helper on
+  its default port when using the Vercel or GitHub Pages link.
 
 **Nothing appears on the TV after pressing the red button**
 - Make sure the TV is awake and not on its home screen with a screensaver.
