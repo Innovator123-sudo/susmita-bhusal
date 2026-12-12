@@ -2,7 +2,6 @@
   "use strict";
 
   const stage = document.getElementById("stage");
-  const intro = document.getElementById("intro");
   const playButton = document.getElementById("play-button");
   const adbButton = document.getElementById("adb-button");
   const adbButtonLabel = document.getElementById("adb-button-label");
@@ -21,9 +20,10 @@
   const tvBack = document.getElementById("tv-back");
   const tvPreview = document.getElementById("tv-preview");
 
-  // The helper runs on this PC. Hosted copies of this page (Vercel, GitHub
-  // Pages, file://) probe this address automatically, so there is no bridge
-  // URL for the user to type in.
+  const CLOUD_API_ORIGIN = "https://click-me-adb-caster.vercel.app";
+  // The helper runs on the PC that owns the TV. Hosted copies of this page
+  // (Vercel, GitHub Pages, file://) try this address first, so there is no
+  // bridge URL for the user to enter.
   const BRIDGE_URL = "http://127.0.0.1:8000";
 
   const PHASE_LABELS = {
@@ -43,24 +43,14 @@
   let autoPlayPending = true;
   let autoConnectStarted = false;
   let tvHideTimer = 0;
-  let apiBase = "";
+  let apiBase =
+    window.location.hostname.endsWith(".github.io") || window.location.protocol === "file:"
+      ? CLOUD_API_ORIGIN
+      : "";
   let helperFound = false;
   let webMode = false;
 
-  function isStaticHost() {
-    const host = window.location.hostname;
-    return (
-      window.location.protocol === "file:" ||
-      host.endsWith(".github.io") ||
-      host.endsWith(".vercel.app") ||
-      host.endsWith(".netlify.app") ||
-      host.endsWith(".pages.dev") ||
-      host.endsWith(".web.app") ||
-      host.endsWith(".firebaseapp.com")
-    );
-  }
-
-  async function fetchWithTimeout(url, options = {}, timeoutMs = 2000) {
+  async function fetchWithTimeout(url, options = {}, timeoutMs = 8000) {
     const controller = new AbortController();
     const timer = window.setTimeout(() => controller.abort(), timeoutMs);
     try {
@@ -70,8 +60,8 @@
     }
   }
 
-  async function tryStatusAt(base) {
-    const response = await fetchWithTimeout(`${base}/api/status`, { cache: "no-store" }, 1800);
+  async function tryStatusAt(base, timeoutMs = 8000) {
+    const response = await fetchWithTimeout(`${base}/api/status`, { cache: "no-store" }, timeoutMs);
     if (!response.ok) {
       throw new Error("status request failed");
     }
@@ -86,25 +76,22 @@
     return state;
   }
 
-  async function detectHelper(includeBridge = false) {
+  async function detectHelper() {
     const candidates = [];
-    if (!isStaticHost()) {
-      candidates.push("");
-    }
-    if (includeBridge && window.location.origin !== BRIDGE_URL) {
+    if (window.location.origin !== BRIDGE_URL) {
       candidates.push(BRIDGE_URL);
+    }
+    if (!candidates.includes(apiBase) && window.location.origin !== apiBase) {
+      candidates.push(apiBase);
     }
 
     for (const base of candidates) {
       try {
-        const state = await tryStatusAt(base);
+        const state = await tryStatusAt(base, base === BRIDGE_URL ? 2500 : 8000);
         apiBase = base;
-        helperFound = true;
-        webMode = false;
-        previewLink.hidden = false;
         return state;
       } catch {
-        // Try next candidate
+        // Try the next candidate: local helper first, then the hosted API.
       }
     }
     return null;
@@ -116,7 +103,7 @@
     autoPlayPending = false;
     adbState = {
       phase: "web",
-      message: customMessage || "Ready — click the red button to play.",
+      message: customMessage || "Ready — click the red button to play here.",
     };
     statusDot.className = "status-dot is-web";
     adbButton.disabled = false;
@@ -132,6 +119,11 @@
   }
 
   function renderStatus(state) {
+    if (state.phase === "web") {
+      enterWebMode(state.message);
+      return;
+    }
+
     webMode = false;
     previewLink.hidden = false;
     adbState = state;
@@ -174,21 +166,29 @@
     pollTimer = window.setTimeout(fetchStatus, ms);
   }
 
+  function nextPollDelay(phase) {
+    return phase === "connecting" || phase === "unauthorized" ? 1200 : 6000;
+  }
+
   async function fetchStatus() {
     try {
-      const state = await tryStatusAt(apiBase);
+      const state = await tryStatusAt(apiBase, 8000);
       helperFound = true;
       renderStatus(state);
-      const fast = state.phase === "connecting" || state.phase === "unauthorized";
-      schedulePoll(fast ? 1200 : 6000);
+      if (state.phase !== "web") {
+        schedulePoll(nextPollDelay(state.phase));
+      }
     } catch {
       if (!helperFound) {
-        enterWebMode();
+        enterWebMode("Ready — click the red button to play here.");
         return;
       }
       renderStatus({
         phase: "error",
-        message: "Helper not running. Start Click Me ADB Caster from the Start menu, then reload.",
+        message:
+          apiBase === BRIDGE_URL
+            ? "Local helper not running. Start Click Me ADB Caster from the Start menu, then reload."
+            : "TV bridge temporarily unreachable. Reload or retry.",
       });
       schedulePoll(6000);
     }
@@ -196,48 +196,43 @@
 
   async function connectAdb() {
     if (adbState.phase === "connecting" || adbState.phase === "unauthorized") {
+      if (helperFound) {
+        schedulePoll(1200);
+      }
       return;
     }
 
     adbButton.disabled = true;
     adbButtonLabel.textContent = "Connecting…";
-    adbStatus.textContent = helperFound ? "Contacting the TV…" : "Looking for local ADB helper…";
+    adbStatus.textContent = "Contacting the TV…";
     adbStatus.dataset.phase = "connecting";
     statusDot.className = "status-dot is-connecting";
 
-    if (!helperFound) {
-      const detected = await detectHelper(true);
-      if (!detected) {
-        enterWebMode(
-          "Local ADB helper not detected. Start Click Me ADB Caster on this PC to cast, or click the red button to play here."
-        );
-        return;
-      }
-      autoPlayPending = false;
-      renderStatus(detected);
-      if (detected.phase === "connected") {
-        schedulePoll(6000);
-        return;
-      }
-    }
-
-    adbStatus.textContent = "Contacting the TV…";
-
     try {
-      const response = await fetch(`${apiBase}/api/connect`, { method: "POST" });
+      const response = await fetchWithTimeout(
+        `${apiBase}/api/connect`,
+        { method: "POST" },
+        18000
+      );
       if (!response.ok) {
         throw new Error("connect request failed");
       }
       const state = await response.json();
+      helperFound = true;
       renderStatus(state);
+      if (state.phase !== "web") {
+        schedulePoll(nextPollDelay(state.phase));
+      }
     } catch {
       renderStatus({
         phase: "error",
-        message: "Could not reach the local helper. Start Click Me ADB Caster, then reload.",
+        message:
+          apiBase === BRIDGE_URL
+            ? "Could not reach the local helper. Make sure Click Me ADB Caster is running, then retry."
+            : "Could not reach the TV bridge right now. Try again shortly.",
       });
+      schedulePoll(6000);
     }
-
-    schedulePoll(1200);
   }
 
   function showTvScreen({ title, message, isError = false, isBusy = false }) {
@@ -299,7 +294,11 @@
     });
 
     try {
-      const response = await fetch(`${apiBase}/api/play`, { method: "POST" });
+      const response = await fetchWithTimeout(
+        `${apiBase}/api/play`,
+        { method: "POST" },
+        25000
+      );
       const result = await response.json();
       if (result.ok) {
         showTvScreen({
@@ -324,7 +323,7 @@
     } catch {
       showTvScreen({
         title: "Couldn't play on TV",
-        message: "The local helper did not respond. Make sure Click Me ADB Caster is running on this PC.",
+        message: "The TV bridge did not respond.",
         isError: true,
       });
     }
@@ -459,25 +458,18 @@
   });
 
   async function bootstrap() {
-    if (isStaticHost()) {
-      // The hosted page can still drive the helper installed on this PC.
-      // Probe it first; if it is not there, fall back to browser playback.
-      adbStatus.textContent = "Looking for the local helper…";
-      adbStatus.dataset.phase = "connecting";
-      const detected = await detectHelper(true);
-      if (detected) {
-        renderStatus(detected);
-        if (detected.phase !== "connected" && !autoConnectStarted) {
-          autoConnectStarted = true;
-          connectAdb();
-        }
-        return;
-      }
+    adbStatus.textContent = "Looking for the local helper…";
+    adbStatus.dataset.phase = "connecting";
+
+    const detected = await detectHelper();
+    if (!detected) {
       enterWebMode("Ready — click the red button to play here.");
       return;
     }
-    await fetchStatus();
-    if (!webMode && adbState.phase !== "connected" && !autoConnectStarted) {
+
+    helperFound = true;
+    renderStatus(detected);
+    if (!webMode && (detected.phase === "idle" || detected.phase === "error") && !autoConnectStarted) {
       autoConnectStarted = true;
       connectAdb();
     }
